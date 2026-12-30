@@ -59,6 +59,8 @@ pub struct ModInfo {
     pub version: String,
     pub author: String,
     pub description: String,
+    /// Opts the mod into saved per-player data under this stable id.
+    pub data_id: Option<String>,
 }
 
 impl Default for ModInfo {
@@ -68,6 +70,7 @@ impl Default for ModInfo {
             version: String::from("0.1.0"),
             author: String::from("Unknown"),
             description: String::new(),
+            data_id: None,
         }
     }
 }
@@ -119,6 +122,8 @@ pub struct ModPlayerSnapshot {
     pub grounded: bool,
     pub emoting: bool,
     pub is_bot: bool,
+    /// Saved data of the player's account. Scripts see their own namespace of it.
+    pub data: Option<Arc<ModAccountData>>,
 }
 
 impl Default for ModPlayerSnapshot {
@@ -142,6 +147,7 @@ impl Default for ModPlayerSnapshot {
             grounded: true,
             emoting: false,
             is_bot: false,
+            data: None,
         }
     }
 }
@@ -445,6 +451,15 @@ pub enum ModAction {
     Announce {
         text: String,
     },
+    // --- Saved Player Data ---
+    SaveData {
+        entity: u32,
+        /// Stamped by the host from `info.data_id`, never taken from the script.
+        mod_id: String,
+        key: String,
+        /// `None` deletes the key.
+        value: Option<ModDataValue>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -604,6 +619,9 @@ impl ModScript {
 
         let info = parse_info(&table)?;
         let rules = parse_rules(&table)?;
+        if let Some(id) = &info.data_id {
+            lua.set_app_data(mod_data::ScriptDataId(id.clone()));
+        }
 
         Ok(Self {
             abi_version,
@@ -833,7 +851,8 @@ impl ModScript {
                     _ => parse_non_negative_f64_value(damage_val, "damage")?,
                 };
                 let actions_val = tbl.raw_get::<Value>("actions").map_err(map_mlua_error)?;
-                let actions = parse_actions_or_nil(actions_val)?;
+                let mut actions = parse_actions_or_nil(actions_val)?;
+                mod_data::stamp_data_actions(&self.lua, &mut actions)?;
                 Ok(ModDamageOutcome { damage, actions })
             }
             _ => Err(ModScriptError::InvalidAction(String::from(
@@ -1018,7 +1037,9 @@ impl ModScript {
         build_args: impl FnOnce(&Lua, Table) -> mlua::Result<MultiValue>,
     ) -> Result<Vec<ModAction>, ModScriptError> {
         let value = self.call_scoped_value(hook, world, build_args)?;
-        parse_actions_or_nil(value)
+        let mut actions = parse_actions_or_nil(value)?;
+        mod_data::stamp_data_actions(&self.lua, &mut actions)?;
+        Ok(actions)
     }
 
     fn call_scoped_value(
@@ -1051,7 +1072,15 @@ impl ModScript {
 
 mod host;
 mod host_decode;
+mod mod_data;
 pub use self::host::ModHost;
 use self::host::*;
+pub use self::mod_data::{
+    MOD_DATA_MAX_BYTES, MOD_DATA_MAX_ID_BYTES, MOD_DATA_MAX_KEY_BYTES, MOD_DATA_MAX_KEYS,
+    MOD_DATA_MAX_STRING_BYTES, MemoryModDataStore, ModAccountData, ModDataError, ModDataValue,
+    ModPlayerDataStore, apply_mod_data_write, is_valid_mod_data_id,
+};
+#[cfg(test)]
+mod mod_data_tests;
 #[cfg(test)]
 mod tests;

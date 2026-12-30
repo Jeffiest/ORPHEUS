@@ -744,6 +744,7 @@ impl RoomSimulation {
                         .pending_chat_replies
                         .push_back(text);
                 }
+                ModAction::SaveData { .. } => {}
             }
         }
     }

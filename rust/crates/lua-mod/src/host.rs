@@ -12,6 +12,7 @@ pub struct ModHost {
     entries: Vec<ModHostEntry>,
     generation: u64,
     combined_digest: [u8; 32],
+    pub(crate) data_store: Option<Arc<dyn ModPlayerDataStore>>,
 }
 
 fn combine_digests(entries: &[ModHostEntry]) -> [u8; 32] {
@@ -39,6 +40,7 @@ impl ModHost {
             }],
             generation: 1,
             combined_digest: digest,
+            data_store: None,
         })
     }
 
@@ -60,11 +62,13 @@ impl ModHost {
                 path: None,
             });
         }
+        crate::mod_data::check_data_ids(entries.iter().map(|e| &e.active))?;
         let combined_digest = combine_digests(&entries);
         Ok(Self {
             entries,
             generation: 1,
             combined_digest,
+            data_store: None,
         })
     }
 
@@ -93,11 +97,13 @@ impl ModHost {
                 path: Some(path.clone()),
             });
         }
+        crate::mod_data::check_data_ids(entries.iter().map(|e| &e.active))?;
         let combined_digest = combine_digests(&entries);
         Ok(Self {
             entries,
             generation: 1,
             combined_digest,
+            data_store: None,
         })
     }
 
@@ -146,6 +152,7 @@ impl ModHost {
                 path: Some(path),
             });
         }
+        crate::mod_data::check_data_ids(next_entries.iter().map(|e| &e.active))?;
         let new_combined = combine_digests(&next_entries);
         if new_combined == self.combined_digest {
             return Ok(self.status(false));
@@ -587,6 +594,7 @@ pub(super) fn build_sandbox_env(lua: &Lua, rng_seed: u64) -> mlua::Result<Table>
         comms.raw_set(k, v)?;
     }
     ow.raw_set("COMMS", comms)?;
+    ow.raw_set("FEATURES", crate::mod_data::features_table(lua)?)?;
     env.raw_set("OW", ow)?;
 
     Ok(env)
@@ -751,6 +759,7 @@ pub(super) fn parse_info(table: &Table) -> Result<ModInfo, ModScriptError> {
     if let Some(description) = optional_string(&tbl, "description")? {
         info.description = description;
     }
+    info.data_id = crate::mod_data::parse_data_id(&tbl)?;
     Ok(info)
 }
 
@@ -890,6 +899,7 @@ pub(super) fn marshal_player(lua: &Lua, player: &ModPlayerSnapshot) -> mlua::Res
     tbl.raw_set("position", make_vec3(lua, player.position)?)?;
     tbl.raw_set("velocity", make_vec3(lua, player.velocity)?)?;
     tbl.raw_set("facing", make_vec3(lua, player.facing)?)?;
+    crate::mod_data::marshal_data(lua, &tbl, player)?;
     Ok(tbl)
 }
 
@@ -1251,6 +1261,7 @@ pub(super) fn parse_single_action(table: &Table) -> Result<ModAction, ModScriptE
             let value = parse_bounded_scale_field(table, "value")?;
             Ok(ModAction::SetRoomRule { key, value })
         }
+        "save_data" => crate::mod_data::parse_save_data(table),
         other => Err(ModScriptError::InvalidAction(format!(
             "unknown mod action kind `{other}`"
         ))),

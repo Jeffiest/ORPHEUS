@@ -411,6 +411,7 @@ impl RoomSimulation {
             grounded: pose.flags & crate::mover_posture::IN_AIR == 0,
             emoting,
             is_bot: false,
+            data: None,
         })
     }
 
@@ -442,6 +443,7 @@ impl RoomSimulation {
             grounded: true,
             emoting,
             is_bot: true,
+            data: None,
         })
     }
 
