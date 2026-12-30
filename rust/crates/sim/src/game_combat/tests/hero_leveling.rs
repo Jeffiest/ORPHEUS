@@ -9,9 +9,9 @@ use std::{
 use crate::{
     contact_world::ContactWorld,
     game_combat::{PlayerBodyState, RoomSimulation},
-    game_heroes::SOLDIER,
+    game_heroes::{SOLDIER, TRACER},
     game_replication::BodyId,
-    mod_script::ModHost,
+    mod_script::{MemoryModDataStore, ModHost, ModPlayerDataStore},
     mover::Mover,
     mover_settings::MoverSettings,
     vitals::{Death, Vitals},
@@ -22,6 +22,10 @@ const ANA_SLOT: u32 = 0xa000_0100;
 const BOB_SLOT: u32 = 0xa000_0200;
 
 fn spawn(room: &mut RoomSimulation, slot: u32, team: u8, life: u32) -> BodyId {
+    spawn_as(room, SOLDIER, slot, team, life)
+}
+
+fn spawn_as(room: &mut RoomSimulation, hero: u64, slot: u32, team: u8, life: u32) -> BodyId {
     let id = BodyId {
         entity: slot + life,
         generation: u64::from(life),
@@ -34,7 +38,7 @@ fn spawn(room: &mut RoomSimulation, slot: u32, team: u8, life: u32) -> BodyId {
         0x08,
     )
     .unwrap();
-    let mut state = PlayerBodyState::new(id, slot, 0, team, SOLDIER, mover, None, 1, None);
+    let mut state = PlayerBodyState::new(id, slot, 0, team, hero, mover, None, 1, None);
     state.set_test_halted_vitals(Vitals::new(1_000.0, 0.0, 0.0));
     room.spawn_player_body(state).unwrap();
     id
@@ -77,4 +81,37 @@ fn damage_talent_changes_real_damage_and_survives_respawn() {
 
     let reborn = spawn(&mut room, ANA_SLOT, 0, 2);
     assert!((hit(&mut room, reborn, bob) - 108.0).abs() < 1e-6);
+}
+
+#[test]
+fn talents_are_per_hero_and_survive_into_the_next_match() {
+    let store: Arc<dyn ModPlayerDataStore> = Arc::new(MemoryModDataStore::new());
+    let source = SOURCE.replace("start_points   = 0", "start_points   = 3");
+    let start = || {
+        let mut host = ModHost::from_source("=hero_leveling.lua", &source).unwrap();
+        host.set_data_store(Arc::clone(&store));
+        let mut room = RoomSimulation::new(Vec::new()).unwrap();
+        room.set_player_names(HashMap::from([(ANA_SLOT, String::from("Ana"))]));
+        room.attach_mod_host(Arc::new(Mutex::new(host)), 1, 2);
+        let ana = spawn(&mut room, ANA_SLOT, 0, 1);
+        let bob = spawn(&mut room, BOB_SLOT, 1, 1);
+        (room, ana, bob)
+    };
+
+    let (mut room, ana, bob) = start();
+    room.mod_dispatch_chat_from(
+        Some(ANA_SLOT),
+        "Ana",
+        "!talent 1",
+        62,
+        Duration::from_secs(1),
+    );
+    assert!((hit(&mut room, ana, bob) - 108.0).abs() < 1e-6);
+    let swapped = spawn_as(&mut room, TRACER, ANA_SLOT, 0, 2);
+    assert_eq!(hit(&mut room, swapped, bob), 100.0);
+    let back = spawn(&mut room, ANA_SLOT, 0, 3);
+    assert!((hit(&mut room, back, bob) - 108.0).abs() < 1e-6);
+
+    let (mut room, ana, bob) = start();
+    assert!((hit(&mut room, ana, bob) - 108.0).abs() < 1e-6);
 }

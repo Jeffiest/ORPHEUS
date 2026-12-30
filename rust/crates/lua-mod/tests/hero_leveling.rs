@@ -1,9 +1,15 @@
 //! Behaviour of `assets/mods/hero_leveling.lua`, through the public host API.
 
+use std::sync::Arc;
+
 use orpheus_lua_mod::{
-    ModAction, ModDamageEvent, ModHealEvent, ModHost, ModKillEvent, ModPlayerSnapshot,
-    ModRoomContext, ModScript, ModWorldView,
+    MemoryModDataStore, ModAction, ModDamageEvent, ModDataValue, ModHealEvent, ModHeroInfo,
+    ModHost, ModKillEvent, ModPlayerDataStore, ModPlayerSnapshot, ModRoomContext, ModScript,
+    ModWorldView,
 };
+
+#[path = "hero_leveling/progress.rs"]
+mod progress;
 
 const SOURCE: &str = include_str!("../../../../assets/mods/hero_leveling.lua");
 const FRIENDS: &str = include_str!("../../../../assets/mods/friends_starter.lua");
@@ -11,12 +17,32 @@ const FRIENDS: &str = include_str!("../../../../assets/mods/friends_starter.lua"
 const ANA: u32 = 0xa000_0101;
 const BOB: u32 = 0xa000_0201;
 const BOT: u32 = 0xc000_0001;
+/// Made-up hero ids: the mod must not know any real one.
+const HERO: u64 = 0x02e0_0000_0000_0101;
+const OTHER: u64 = 0x02e0_0000_0000_0102;
+
+fn hero_name(guid: u64) -> String {
+    match guid {
+        HERO => "Alpha".to_owned(),
+        OTHER => "Beta".to_owned(),
+        _ => format!("Hero{}", guid & 0xff),
+    }
+}
 
 struct World(Vec<ModPlayerSnapshot>);
 
 impl ModWorldView for World {
     fn get_entity(&self, entity: u32) -> Option<ModPlayerSnapshot> {
         self.0.iter().find(|a| a.entity == entity).cloned()
+    }
+
+    fn find_hero(&self, query: &str) -> Option<ModHeroInfo> {
+        let guid = u64::from_str_radix(query.strip_prefix("0x")?, 16).ok()?;
+        Some(ModHeroInfo {
+            guid,
+            name: hero_name(guid),
+            role: String::new(),
+        })
     }
 }
 
@@ -29,6 +55,8 @@ fn actor(entity: u32, name: &str, team: u8, health: f64) -> ModPlayerSnapshot {
         max_health: health,
         alive: true,
         is_bot: entity >= BOT,
+        hero_guid: HERO,
+        hero_name: hero_name(HERO),
         ..ModPlayerSnapshot::default()
     }
 }
@@ -55,11 +83,15 @@ impl Game {
             player_count: 2,
             ..ModRoomContext::default()
         };
-        Self {
+        let game = Self {
             script,
             ctx,
             world: World(world),
-        }
+        };
+        // No saved data, as on a server without a store.
+        game.join(ANA);
+        game.join(BOB);
+        game
     }
 
     /// Adds or replaces an actor in the world (and in `ctx.players` if human).
@@ -118,7 +150,9 @@ impl Game {
     fn chat(&mut self, entity: u32, text: &str) -> Vec<ModAction> {
         self.ctx.sender_entity = Some(entity);
         let name = self.snapshot(entity).name;
-        self.script.on_chat(&self.ctx, &name, text).unwrap()
+        self.script
+            .on_chat_with_world(&self.ctx, &name, text, &self.world)
+            .unwrap()
     }
 
     fn press(&self, player: &ModPlayerSnapshot, button: &str) -> Vec<ModAction> {
@@ -142,6 +176,12 @@ impl Game {
     fn spawn(&self, entity: u32) -> Vec<ModAction> {
         self.script
             .on_player_spawn_with_world(&self.ctx, &self.snapshot(entity), &self.world)
+            .unwrap()
+    }
+
+    fn tick(&self) -> Vec<ModAction> {
+        self.script
+            .on_tick_with_world(&self.ctx, 1.0 / 60.0, &self.world)
             .unwrap()
     }
 
@@ -192,7 +232,7 @@ fn kill_xp_gives_boss_bonus_and_shares_with_the_team() {
     assert!(game.kill(ANA, BOT).is_empty());
     assert_eq!(
         game.level(ANA),
-        "[Hero] Ana: level 1, 45/100 XP, talent points 0"
+        "[Hero] Ana - Alpha: level 1, 45/100 XP, talent points 0 (progress is not being saved)"
     );
     assert!(game.level(BOB).contains("22/100 XP"));
 
@@ -257,7 +297,10 @@ fn several_levels_at_once_batch_into_one_message_and_stop_at_the_cap() {
     let mut game = Game::new();
     game.put(actor(BOT + 1, "Boss", 1, 5_000.0)); // 525 XP, 262 shared
     let said = texts(&game.kill(ANA, BOT + 1));
-    assert_eq!(said, ["[Hero] Level up! Ana 4, Bob 3. Pick with !talents"]);
+    assert_eq!(
+        said,
+        ["[Hero] Level up! Ana - Alpha 4, Bob - Alpha 3. Pick with !talents"]
+    );
     assert!(
         game.level(ANA)
             .contains("level 4, 75/250 XP, talent points 3")
@@ -270,7 +313,7 @@ fn several_levels_at_once_batch_into_one_message_and_stop_at_the_cap() {
             .contains("level 15, max level, talent points 14")
     );
     // Bob, on a half share, gets there one kill later; then silence.
-    assert!(texts(&game.kill(ANA, BOT + 2))[0].contains("Bob 15"));
+    assert!(texts(&game.kill(ANA, BOT + 2))[0].contains("Bob - Alpha 15"));
     assert!(texts(&game.kill(ANA, BOT + 2)).is_empty());
 }
 
@@ -279,9 +322,9 @@ fn damage_and_heal_level_ups_are_announced() {
     let mut game = Game::new();
     game.put(actor(BOT + 1, "Big", 1, 100_000.0));
     let said = texts(&game.damage(ANA, BOT + 1, 2_000.0));
-    assert!(said[0].contains("Ana 2"));
+    assert!(said[0].contains("Ana - Alpha 2"));
     let said = texts(&game.heal(BOB, ANA, 1_250.0));
-    assert!(said[0].contains("Bob 2"));
+    assert!(said[0].contains("Bob - Alpha 2"));
 }
 
 #[test]
@@ -524,7 +567,11 @@ fn a_busy_fight_stays_inside_the_limits() {
     let mut game = rich(14);
     let players: Vec<u32> = (1..=6).map(|slot| 0xa000_0001 + (slot << 8)).collect();
     for &entity in &players {
-        game.put(actor(entity, &format!("P{entity}"), 0, 200.0));
+        game.put(ModPlayerSnapshot {
+            data: Some(Arc::default()),
+            ..actor(entity, &format!("P{entity}"), 0, 200.0)
+        });
+        game.join(entity);
         for talent in 1..=6 {
             game.chat(entity, &format!("!talent {talent}"));
         }
@@ -544,6 +591,7 @@ fn a_busy_fight_stays_inside_the_limits() {
             game.press(&p, "jump");
             game.kill(entity, bot);
         }
+        game.tick();
     }
     assert!(game.level(players[5]).contains("max level"));
 }
@@ -575,6 +623,8 @@ fn loads_beside_friends_starter_without_command_clashes() {
         "!talents",
         "!talent 1",
         "!respec",
+        "!heroes",
+        "!resetlevel yes",
     ] {
         let answered = scripts
             .iter()
