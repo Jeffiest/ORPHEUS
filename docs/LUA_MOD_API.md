@@ -129,9 +129,37 @@ Mapped directly to Overwatch 1.74 wire input masks (`pressed` is `true` on press
 
 ## Saved Player Data
 
-A mod can keep a few values per player account, such as XP, across matches. Where they are stored is up to the server. The bundled server does not provide a store yet, so for now `player.data` is `nil` and saves are dropped with a warning.
+A mod can keep a few values per player account, such as XP, across matches. The bundled server stores them on the host's disk (see [Where saved data lives](#where-saved-data-lives)). `assets/mods/hero_leveling.lua` uses this to keep a level and talents for every hero each player plays (`!level`, `!heroes`, `!resetlevel yes`).
 
 Opt in with `info.data_id`, matching `[a-z0-9][a-z0-9_.-]{0,47}`. Data belongs to this id, so renaming the file or `info.name` keeps it. An invalid id, or two mods in one stack with the same id, fails the load; a failed reload keeps the old mods. Scripts that must also run on older servers can test `OW.FEATURES and OW.FEATURES.save_data`.
+
+### Where saved data lives
+
+One file per account, in `mod_data` under the server's data directory (`--data-dir`). By default on Windows that is:
+
+```
+%LOCALAPPDATA%\ORPHEUS\state\mod_data\<account id, 8 hex digits>.json
+```
+
+```json
+{
+  "version": 1,
+  "account": "Bob",
+  "mods": {
+    "hero-leveling": {
+      "hero.02e0000000000003": "1;lvl=7;xp=120;t.damage=2;t.swift=1"
+    }
+  }
+}
+```
+
+The `account` line says whose file it is. Names are not case-sensitive.
+
+- An account is read when it logs in to the lobby. A change is written within about two seconds, and the rest when the server stops normally (Enter in the console, or closing the game started by `play`). Ctrl+C, closing the server window or a crash can lose the last couple of seconds.
+- **Back up** by copying the `mod_data` folder.
+- **Delete or edit** a file only while the server is stopped; a running server keeps its own copy and writes over your change.
+- A damaged file is renamed to `<id>.corrupt.<timestamp>.json.bak` and the account starts empty.
+- A file that cannot be read, was written by a newer server or names another account is never overwritten. That account has no `player.data`, and the server log says why.
 
 ### Reading
 

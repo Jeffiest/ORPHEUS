@@ -4,6 +4,11 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### Saved progress and per-hero leveling
+
+- The server now keeps mod data on disk, one file per account under `mod_data` in the data directory ([where and how to back it up](docs/LUA_MOD_API.md#where-saved-data-lives)).
+- `hero_leveling.lua` gives every hero its own level and talents and keeps them between matches. New commands: `!heroes` and `!resetlevel yes`. Not yet checked with the real client.
+
 ### Playing with friends
 
 - `--host` and `orpheus join` accept 100.64.0.0/10 addresses, so Tailscale and similar VPNs work. Public addresses are still refused.
