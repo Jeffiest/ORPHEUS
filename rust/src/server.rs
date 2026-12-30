@@ -23,6 +23,8 @@ pub mod join_identity;
 mod launcher;
 mod login_flow;
 #[cfg(feature = "lua-mods")]
+mod mod_chat;
+#[cfg(feature = "lua-mods")]
 mod mod_data;
 mod peer_accounts;
 pub mod player_name;
@@ -886,21 +888,7 @@ impl<'a> LoginLease<'a> {
         if self.lobby.mod_host.is_some() {
             if let Some(seat) = self.seat.as_ref() {
                 if let Ok(replies) = self.lobby.game.drain_mod_chat(seat.handoff.match_id) {
-                    if !replies.is_empty() {
-                        let ch_fields = self.channel();
-                        let active = self.lobby.active.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(sender) = active.get(&self.account.account_lo) {
-                            let member = sender.member.clone();
-                            for reply in replies {
-                                let peers =
-                                    active.values().filter(|peer| peer.channel == ch_fields);
-                                queue_chat(
-                                    peers,
-                                    lobby_chat::post(ch_fields.clone(), member.clone(), &reply, 0),
-                                );
-                            }
-                        }
-                    }
+                    self.lobby.queue_mod_replies(&self.channel(), &replies);
                 }
             }
         }
@@ -1037,7 +1025,6 @@ impl Lobby {
                 #[cfg(feature = "lua-mods")]
                 if let Some(mod_host) = &self.mod_host {
                     let sender_name = lease.account.name.clone();
-                    let sender_member = sender.member.clone();
                     let replies: Vec<String> = if let Some(seat) = lease.seat.as_ref() {
                         let match_id = seat.handoff.match_id;
                         let conn = seat.handoff.conn;
@@ -1046,22 +1033,7 @@ impl Lobby {
                             .game
                             .dispatch_mod_chat(match_id, conn, sender_name, text.to_owned())
                             .unwrap_or_default();
-                        if !replies.is_empty() {
-                            let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-                            for reply in replies {
-                                let channel_peers =
-                                    active.values().filter(|peer| &peer.channel == channel);
-                                queue_chat(
-                                    channel_peers,
-                                    lobby_chat::post(
-                                        channel.clone(),
-                                        sender_member.clone(),
-                                        &reply,
-                                        0,
-                                    ),
-                                );
-                            }
-                        }
+                        self.queue_mod_replies(channel, &replies);
                         return Ok(true);
                     } else {
                         let ctx = crate::mod_script::ModRoomContext {
@@ -1089,13 +1061,8 @@ impl Lobby {
                             None => Vec::new(),
                         }
                     };
-                    for reply in replies {
-                        let channel_peers = active.values().filter(|peer| &peer.channel == channel);
-                        queue_chat(
-                            channel_peers,
-                            lobby_chat::post(channel.clone(), sender_member.clone(), &reply, 0),
-                        );
-                    }
+                    drop(active);
+                    self.queue_mod_replies(channel, &replies);
                 }
             }
         }

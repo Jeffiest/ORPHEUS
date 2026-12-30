@@ -282,6 +282,8 @@ commands["!level"] = function(_, p)
         hero_title(p), level_of(r), progress, points(r), note)) }
 end
 
+commands["!levels"] = commands["!level"]
+
 commands["!talents"] = function(_, p)
     local r = current(p)
     local actions, text = {}, hero_title(p) .. " (points " .. points(r) .. "):"

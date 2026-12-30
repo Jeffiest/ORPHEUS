@@ -2,6 +2,8 @@
 
 #[path = "lobby_chat/ambient.rs"]
 pub mod ambient;
+#[path = "lobby_chat/replies.rs"]
+pub mod replies;
 
 use crate::{
     jam_codec::{Fields, Value},

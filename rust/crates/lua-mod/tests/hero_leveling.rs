@@ -366,6 +366,15 @@ fn no_points_and_bad_input() {
 }
 
 #[test]
+fn levels_is_another_name_for_level() {
+    let mut game = rich(5);
+    assert_eq!(
+        texts(&game.chat(ANA, "!levels")),
+        texts(&game.chat(ANA, "!level"))
+    );
+}
+
+#[test]
 fn talent_list_and_help_fit_in_chat() {
     let mut game = Game::new();
     let list = texts(&game.chat(ANA, "!talents")).concat();
