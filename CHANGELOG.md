@@ -4,6 +4,14 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### Playing with friends
+
+- `--host` and `orpheus join` accept 100.64.0.0/10 addresses, so Tailscale and similar VPNs work. Public addresses are still refused.
+- A queued match now sends each player the game address it can reach, so a host on 127.0.0.1 no longer sends friends to their own PC. Career records and mod chat use the account name in queued matches, as custom games do.
+- Only the host's own client gets the host's account. Other machines that join without a name play as `guest-<their address>`, and a remote login under the host's name is refused.
+- The first account a server uses is written to `default_account.txt`, so a friend's profile cannot become the host's. `orpheus host` accepts `--account`.
+- `orpheus join <host> --name Bob` signs you in to a friend's server under your own name, through a small Battle.net stub on your PC. Keep its window open while you play. Not yet checked with the real client.
+
 ### Custom Game Phase Bindings, Lua Mod Logging, Mei/Lúcio/T4 Fixes & CI Hardening (2026-12-29)
 
 - **Custom Game match phase & receiver bindings (`presentation_phase_bindings.rs`, `stu::schema::fields::MESSAGE_ENTRY_BRANCH_PLUG`):** Restored `0x0CBB` receiver `m_452862E6` phase targets (`[12,51]`, `[1,52]`, `[10,53]`, `[2,54]`, `[3,55]`) and `receiver_common`, `0xf4a`/`0x29a6` mode `common` and phase states, and Control `0x0ec2` unlock/active/round-result/match-result bindings to align with `v0.2.5:payload_presentation.json` and `control_presentation.json` (`22/22` unit + `11/11` T3a `pvp_mode` tests).

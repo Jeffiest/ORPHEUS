@@ -5,14 +5,17 @@ use std::{
     env,
     ffi::OsString,
     io,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     process::Command,
 };
 
 use orpheus::{
     script_graph::GraphStore,
-    server::{Server, ServerConfig, bind_host, bind_host_or_wildcard, validate_game_host},
+    server::{
+        Server, ServerConfig, bind_host, bind_host_or_wildcard, join_identity,
+        player_name::validate_player_name, validate_game_host,
+    },
 };
 use orpheus_assets::{
     cache::{default_state_dir, discover_game_install, save_game_path},
@@ -32,19 +35,24 @@ pub(crate) const HOST_USAGE: &str =
     "Usage: orpheus host [--game <ow1-dir-or-exe>] [--runtime <dir>] [--data-dir <dir>]
        [--locale <tag>] [--host <ipv4>] [--game-host <host>] [--lobby-port <port>] [--game-port <port>]
        [--stall-port <port>] [--rpc-port <port>] [--debug-port <port>] [--debug-control] [--gm-events]
-       [--log-level <level>] [--workshop-script <ow-file>] [--mod-script <lua-file>] [--dry-run]
+       [--log-level <level>] [--workshop-script <ow-file>] [--mod-script <lua-file>]
+       [--account <name>] [--dry-run]
 
-Dedicated LAN/host server launcher. Defaults --host to 0.0.0.0 so LAN players can
-connect with `orpheus join <host-ip>:<stall-port>`.";
+Dedicated LAN/host server launcher. Defaults --host to 0.0.0.0 so LAN and VPN players
+can connect with `orpheus join <host-ip> --name <name>`. --account names the profile
+your own client plays as; without it the first one used stays the default.";
 
 pub(crate) const JOIN_USAGE: &str =
     "Usage: orpheus join [<host>[:<stall-port>]] [--host <ipv4>] [--stall-port <port>]
        [--rpc-port <port>] [--lobby-port <port>] [--game <ow1-dir-or-exe>] [--relay-dll <dll>]
        [--locale <tag|auto|none>] [--region <XX>] [--windowed] [--unlimited-fps]
-       [--max-fps <30..=300>] [--tournament] [--dry-run]
+       [--max-fps <30..=300>] [--tournament] [--name <name>] [--dry-run]
 
-Connects a local Overwatch 1.74 client to a local or LAN ORPHEUS server using the
-pure-Rust owwfd_relay.dll. Pass --dry-run to inspect resolved launch arguments
+Connects a local Overwatch 1.74 client to a local, LAN or VPN ORPHEUS server using the
+pure-Rust owwfd_relay.dll. To play on someone else's server, pass --name: 2 to 16
+letters, digits, _ or -, starting with a letter. A Battle.net stub on this PC then
+logs you in, so --stall-port and --rpc-port are not used and only the host's
+--lobby-port matters. Keep the window open while you play. Pass --dry-run to inspect resolved launch arguments
 without spawning Overwatch.exe.";
 
 pub(crate) const SCRIPT_QUERY_USAGE: &str =
@@ -136,6 +144,13 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
                     .map_err(|msg| usage_error(&msg, HOST_USAGE))?;
                 orpheus_core::log::set_log_level(level);
             }
+            Some("--account") => {
+                config.account = Some(
+                    value
+                        .into_string()
+                        .map_err(|_| usage_error("invalid --account", HOST_USAGE))?,
+                );
+            }
             Some("--workshop-script") => config.workshop_script = Some(PathBuf::from(value)),
             Some("--mod-script") => {
                 if !cfg!(feature = "lua-mods") {
@@ -157,17 +172,18 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
     validate_inspector_flags(&config, HOST_USAGE)?;
     if dry_run {
         println!(
-            "ORPHEUS host plan: bind={} game_host={} lobby={} game={} stall={} rpc={}",
+            "ORPHEUS host plan: bind={} game_host={} lobby={} game={} stall={} rpc={} account={}",
             config.host,
             config.game_host.as_deref().unwrap_or("<auto>"),
             config.lobby_port,
             config.game_port,
             config.stall_port,
-            config.rpc_port
+            config.rpc_port,
+            config.account.as_deref().unwrap_or("<default>")
         );
         println!(
-            "Clients can join via: orpheus join <your-lan-ip>:{} --rpc-port {}",
-            config.stall_port, config.rpc_port
+            "Clients can join via: {}",
+            friend_command(config.lobby_port)
         );
         return Ok(());
     }
@@ -189,8 +205,7 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
     let mod_script_configured = config.mod_script.is_some();
     let debug_control_enabled = config.debug_control;
     let gm_events_enabled = config.gm_events;
-    let stall_port = config.stall_port;
-    let rpc_port = config.rpc_port;
+    let lobby_port = config.lobby_port;
     init_server_log_file();
     let mut server = Server::start(config)?;
     print_server_banner(
@@ -199,9 +214,17 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
         gm_events_enabled,
         ai_script_configured,
     )?;
-    println!("LAN join command: orpheus join <your-lan-ip>:{stall_port} --rpc-port {rpc_port}");
+    println!("Friend join command: {}", friend_command(lobby_port));
     run_interactive_loop(&server, ai_script_configured, mod_script_configured)?;
     server.stop()
+}
+
+fn friend_command(lobby_port: u16) -> String {
+    let mut command = "orpheus join <your-ip> --name <friend-name>".to_owned();
+    if lobby_port != 3724 {
+        command.push_str(&format!(" --lobby-port {lobby_port}"));
+    }
+    command
 }
 
 pub(crate) fn cmd_join(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
@@ -217,6 +240,7 @@ pub(crate) fn cmd_join(mut args: impl Iterator<Item = OsString>) -> io::Result<(
     let mut max_fps: Option<u16> = None;
     let mut tournament = false;
     let mut dry_run = false;
+    let mut name: Option<String> = None;
 
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
@@ -278,8 +302,32 @@ pub(crate) fn cmd_join(mut args: impl Iterator<Item = OsString>) -> io::Result<(
                 );
             }
             Some("--max-fps") => max_fps = Some(parse_max_fps(value, JOIN_USAGE)?),
+            Some("--name") => {
+                let raw = value
+                    .into_string()
+                    .map_err(|_| usage_error("invalid --name", JOIN_USAGE))?;
+                validate_player_name(&raw)
+                    .map_err(|err| usage_error(&err.to_string(), JOIN_USAGE))?;
+                name = Some(raw);
+            }
             _ => return Err(usage_error("unknown option", JOIN_USAGE)),
         }
+    }
+
+    if name.is_some() && tournament {
+        return Err(usage_error(
+            "--name cannot be combined with --tournament",
+            JOIN_USAGE,
+        ));
+    }
+    let lobby_ip: Ipv4Addr = host
+        .parse()
+        .map_err(|_| usage_error("invalid target host", JOIN_USAGE))?;
+    let lobby = SocketAddrV4::new(lobby_ip, lobby_port);
+    if name.is_none() && !lobby_ip.is_loopback() {
+        eprintln!(
+            "Warning: joining without a name plays as a temporary guest. Add --name <name> to keep your own profile."
+        );
     }
 
     let game_install = discover_game_install(explicit_game.as_deref()).ok_or_else(|| {
@@ -293,10 +341,15 @@ pub(crate) fn cmd_join(mut args: impl Iterator<Item = OsString>) -> io::Result<(
         .filter(|dir| dir.join("relay").is_dir() || dir.join("rust/crates/relay").is_dir());
     let resolved_locale = detect_tank_locale(&game_install, locale.as_deref());
 
-    let launch_opts = LaunchOptions {
+    // With a name the client talks Battle.net to a stub on this PC.
+    let (bnet_host, stall_port, rpc_port) = match &name {
+        Some(_) => ("127.0.0.1".to_owned(), 1119, 21119),
+        None => (host.clone(), stall_port, rpc_port),
+    };
+    let mut launch_opts = LaunchOptions {
         game_install: game_install.clone(),
         relay_dll: relay_dll.clone(),
-        server_host: Some(host.clone()),
+        server_host: Some(bnet_host.clone()),
         stall_port,
         rpc_port,
         lobby_port: Some(lobby_port),
@@ -312,6 +365,10 @@ pub(crate) fn cmd_join(mut args: impl Iterator<Item = OsString>) -> io::Result<(
         let exe = locate_client_program(&game_install);
         let relay = find_existing_relay_dll(relay_dll.as_deref(), repo_root.as_deref());
         println!("ORPHEUS join dry-run:");
+        if let Some(name) = &name {
+            println!("  name: {name}");
+            println!("  lobby: {lobby}");
+        }
         println!("  exe: {}", exe.display());
         for arg in build_client_args(&launch_opts, resolved_locale.as_deref()) {
             println!("  arg: {arg}");
@@ -319,7 +376,7 @@ pub(crate) fn cmd_join(mut args: impl Iterator<Item = OsString>) -> io::Result<(
         if let Some(fps) = max_fps {
             println!("  max_fps: {fps}");
         }
-        println!("  env: ORPHEUS_RELAY_HOST={host}");
+        println!("  env: ORPHEUS_RELAY_HOST={bnet_host}");
         println!("  env: ORPHEUS_RELAY_RPC_PORT={rpc_port}");
         println!(
             "  relay_dll: {}",
@@ -334,11 +391,26 @@ pub(crate) fn cmd_join(mut args: impl Iterator<Item = OsString>) -> io::Result<(
     if let Err(err) = save_game_path(&game_install) {
         orpheus_core::log_warn!("cli", "failed to save game path: {err}");
     }
+    // Held until the client exits.
+    let stub = name
+        .as_deref()
+        .map(|name| join_identity::start(&locate_client_program(&game_install), lobby, name))
+        .transpose()?;
+    if let Some(stub) = &stub {
+        launch_opts.stall_port = stub.stall_addr().port();
+        launch_opts.rpc_port = stub.rpc_addr().port();
+    }
     let mut child = launch_and_inject_client(&launch_opts)?;
-    println!(
-        "Overwatch.exe (PID {}) launched targeting {host}:{stall_port} (RPC {rpc_port}).",
-        child.id()
-    );
+    match &name {
+        Some(name) => println!(
+            "Overwatch.exe (PID {}) launched, joining {lobby} as {name}. Keep this window open while you play.",
+            child.id()
+        ),
+        None => println!(
+            "Overwatch.exe (PID {}) launched targeting {host}:{stall_port} (RPC {rpc_port}).",
+            child.id()
+        ),
+    }
     if let Err(err) = child.wait() {
         orpheus_core::log_warn!("cli", "failed waiting for child process: {err}");
     }

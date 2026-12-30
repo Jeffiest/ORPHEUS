@@ -483,7 +483,8 @@ fn try_matchmake_card(
                 lobby_practice::player_card(&login_stub, &ctx.lobby.assets, &ctx.lobby.collection)?;
             participants.push((
                 MatchPlayer {
-                    name: member.player.profile.player_name.clone(),
+                    // The roster name is how career records find the account.
+                    name: login_stub.account.name.clone(),
                     team: member.team,
                     tournament: ctx.login.tournament,
                     ranked: prepared.ranked,
@@ -500,9 +501,23 @@ fn try_matchmake_card(
         .game
         .open_prepared(mid, prepared.scene, participants)?;
 
-    let game_host = ctx
-        .lobby
-        .game_host_for(ctx.session.local_ipv4(), ctx.session.peer_ipv4());
+    // Each member connects from its own address, so each needs its own referral.
+    // Worked out before `social` is locked.
+    let game_hosts: Vec<Option<String>> = {
+        let rooms = ctx
+            .lobby
+            .custom_rooms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assigned_flat
+            .iter()
+            .map(|member| {
+                rooms
+                    .peer_addresses(member.player.account_lo)
+                    .map(|(reached, peer)| ctx.lobby.game_host_for(reached, peer))
+            })
+            .collect()
+    };
     let game_port = ctx.lobby.game.local_addr().port();
     let versus = versus_messages(mid, &roster, wall_time);
     let versus_pair = versus
@@ -515,13 +530,17 @@ fn try_matchmake_card(
     let match_ch = match_channel(mid);
 
     let mut social = ctx.lobby.social.lock().unwrap_or_else(|e| e.into_inner());
-    for (member, handoff) in assigned_flat.into_iter().zip(handoffs) {
+    for ((member, handoff), game_host) in assigned_flat.into_iter().zip(handoffs).zip(game_hosts) {
         let lo = member.player.account_lo;
         social.register_non_custom_lobby(handoff.conn, lo, handoff.match_id, prepared.ranked);
         let _ = push_to_peer(ctx.lobby, lo, stopped.clone());
         for msg in &banner {
             let _ = push_to_peer(ctx.lobby, lo, msg.clone());
         }
+        let Some(game_host) = game_host else {
+            orpheus_core::log_warn!("queue", "matched account {lo} is no longer connected");
+            continue;
+        };
         for msg in enter_game(
             gen_ch.clone(),
             match_ch.clone(),

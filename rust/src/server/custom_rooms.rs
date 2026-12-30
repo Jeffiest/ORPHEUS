@@ -83,7 +83,22 @@ impl RoomPeer {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 impl CustomRooms {
+    /// Where a signed-in account reached the lobby and where it connected
+    /// from. A match referral has to be worked out from these for each member.
+    pub(super) fn peer_addresses(&self, account_lo: u32) -> Option<(Ipv4Addr, Ipv4Addr)> {
+        self.peers
+            .values()
+            .find(|peer| {
+                peer.login.account.account_lo == account_lo
+                    && !peer.replaced.load(Ordering::Acquire)
+            })
+            .map(|peer| (peer.reached_ip, peer.peer_ip))
+    }
+
     pub(super) fn register(&mut self, peer: RoomPeer) {
         self.peers.insert(peer.login.identity.session[0], peer);
     }

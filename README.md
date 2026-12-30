@@ -45,7 +45,7 @@ To load Workshop rules or Lua mods (type `reload` in the server console to hot-r
 ```powershell
 orpheus serve --host 192.168.1.10   # Dedicated server (defaults to 127.0.0.1)
 orpheus host                        # Host on all LAN interfaces
-orpheus join 192.168.1.10:1119      # Connect local client to a server
+orpheus join 192.168.1.10 --name Bob # Join a friend's server as Bob
 orpheus doctor                      # Check client install, cache, and ports
 cargo test --locked --workspace     # Run test suite (no game files required)
 ```
