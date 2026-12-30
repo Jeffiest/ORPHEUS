@@ -1048,7 +1048,7 @@ impl Lobby {
                 );
                 #[cfg(feature = "lua-mods")]
                 if let Some(mod_host) = &self.mod_host {
-                    let sender_name = lease.account.profile().player_name.clone();
+                    let sender_name = lease.account.name.clone();
                     let sender_member = sender.member.clone();
                     let replies: Vec<String> = if let Some(seat) = lease.seat.as_ref() {
                         let match_id = seat.handoff.match_id;

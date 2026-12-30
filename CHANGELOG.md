@@ -7,6 +7,7 @@ This log records tested changes and their acceptance status. Entries are grouped
 ### Playing with friends
 
 - `--host` and `orpheus join` accept 100.64.0.0/10 addresses, so Tailscale and similar VPNs work. Public addresses are still refused.
+- A queued match now sends each player the game address it can reach, so a host on 127.0.0.1 no longer sends friends to their own PC. Career records and mod chat use the account name in queued matches, as custom games do.
 
 ### Custom Game Phase Bindings, Lua Mod Logging, Mei/Lúcio/T4 Fixes & CI Hardening (2026-12-29)
 
