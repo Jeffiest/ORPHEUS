@@ -234,3 +234,18 @@ fn script_query_inspects_live_104319_graphs_and_heroes() {
     assert!(stdout.contains("Tracer"), "stdout: {stdout}");
     assert!(stdout.contains("STUStatescriptState"), "stdout: {stdout}");
 }
+
+#[test]
+fn host_takes_the_account_it_plays_as() {
+    let out = orpheus_bin()
+        .args(["host", "--account", "Jeff", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("account=Jeff"), "stdout: {stdout}");
+}

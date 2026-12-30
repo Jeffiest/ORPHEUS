@@ -32,10 +32,12 @@ pub(crate) const HOST_USAGE: &str =
     "Usage: orpheus host [--game <ow1-dir-or-exe>] [--runtime <dir>] [--data-dir <dir>]
        [--locale <tag>] [--host <ipv4>] [--game-host <host>] [--lobby-port <port>] [--game-port <port>]
        [--stall-port <port>] [--rpc-port <port>] [--debug-port <port>] [--debug-control] [--gm-events]
-       [--log-level <level>] [--workshop-script <ow-file>] [--mod-script <lua-file>] [--dry-run]
+       [--log-level <level>] [--workshop-script <ow-file>] [--mod-script <lua-file>]
+       [--account <name>] [--dry-run]
 
 Dedicated LAN/host server launcher. Defaults --host to 0.0.0.0 so LAN players can
-connect with `orpheus join <host-ip>:<stall-port>`.";
+connect with `orpheus join <host-ip>:<stall-port>`. --account names the profile
+your own client plays as; without it the first one used stays the default.";
 
 pub(crate) const JOIN_USAGE: &str =
     "Usage: orpheus join [<host>[:<stall-port>]] [--host <ipv4>] [--stall-port <port>]
@@ -136,6 +138,13 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
                     .map_err(|msg| usage_error(&msg, HOST_USAGE))?;
                 orpheus_core::log::set_log_level(level);
             }
+            Some("--account") => {
+                config.account = Some(
+                    value
+                        .into_string()
+                        .map_err(|_| usage_error("invalid --account", HOST_USAGE))?,
+                );
+            }
             Some("--workshop-script") => config.workshop_script = Some(PathBuf::from(value)),
             Some("--mod-script") => {
                 if !cfg!(feature = "lua-mods") {
@@ -157,13 +166,14 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
     validate_inspector_flags(&config, HOST_USAGE)?;
     if dry_run {
         println!(
-            "ORPHEUS host plan: bind={} game_host={} lobby={} game={} stall={} rpc={}",
+            "ORPHEUS host plan: bind={} game_host={} lobby={} game={} stall={} rpc={} account={}",
             config.host,
             config.game_host.as_deref().unwrap_or("<auto>"),
             config.lobby_port,
             config.game_port,
             config.stall_port,
-            config.rpc_port
+            config.rpc_port,
+            config.account.as_deref().unwrap_or("<default>")
         );
         println!(
             "Clients can join via: orpheus join <your-lan-ip>:{} --rpc-port {}",

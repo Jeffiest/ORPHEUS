@@ -21,6 +21,7 @@ pub mod handler;
 mod host_console;
 mod launcher;
 mod login_flow;
+mod peer_accounts;
 mod queue_handlers;
 mod router;
 mod social;
@@ -28,11 +29,11 @@ mod social_handlers;
 
 use custom_rooms::{CustomRooms, RoomEvent, RoomPeer};
 use orpheus_lobby::published_events::PublishedEvents;
+use peer_accounts::{account_player, local_account, peer_player};
 
 use crate::{
-    accounts::{Account, Accounts, load_or_create_profile},
+    accounts::{Account, Accounts},
     bnet_protocol::Protocol,
-    bnet_rpc::Player,
     bnet_service::{self, BnetService},
     bnet_session_key::session_key,
     catalog::ItemDb,
@@ -43,11 +44,11 @@ use crate::{
     lobby_arcade::Arcade,
     lobby_celebrations::Celebrations,
     lobby_chat::{self, ChatRequest},
-    lobby_login::SIGNED_IN_ELSEWHERE,
+    lobby_login::{INCOMPATIBLE_CLIENT, SIGNED_IN_ELSEWHERE},
     lobby_lootbox::LootBoxEngine,
     lobby_menu::{MenuHero, extra_preload_themes},
     lobby_player_messages::{self as player},
-    lobby_presence::{PRO_ACCOUNT_BITS, Presence},
+    lobby_presence::Presence,
     lobby_ranked::Ranked,
     lobby_session::{LobbySession, LoginContent, LoginRequest, PreparedLogin, SoloLoginParty},
     lobby_transport::{LobbyMessage, LobbyTransport},
@@ -339,7 +340,7 @@ impl Server {
             addr(config.host, config.rpc_port),
             lobby_addr,
             Arc::clone(&protocol),
-            account_player(Arc::clone(&local)),
+            peer_player(Arc::clone(&local), config.host),
         )?;
         let second_bnet = second_account
             .map(|account| {
@@ -667,49 +668,6 @@ impl Drop for Server {
     }
 }
 
-fn account_player(account: Arc<Account>) -> impl Fn(SocketAddr) -> Player {
-    move |_| {
-        let id = u64::from(account.account_lo);
-        Player {
-            account: id,
-            game_account: id ^ PRO_ACCOUNT_BITS,
-            battle_tag: account.battle_tag(),
-            name: account.name.clone(),
-        }
-    }
-}
-
-fn local_account(
-    accounts: &Accounts,
-    data: &Path,
-    template: &Path,
-    chosen: Option<&str>,
-) -> io::Result<Arc<Account>> {
-    if let Some(name) = chosen.map(str::trim) {
-        if name.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "empty local account name",
-            ));
-        }
-        return accounts.get(name);
-    }
-    let saved = accounts.all_saved()?;
-    let default = match fs::read_to_string(data.join("default_account.txt")) {
-        Ok(name) => name.trim().to_owned(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error),
-    };
-    if let Some(name) = saved
-        .iter()
-        .find(|name| name.eq_ignore_ascii_case(&default))
-        .or(saved.first())
-    {
-        return accounts.get(name);
-    }
-    accounts.get(&load_or_create_profile(template)?.player_name)
-}
-
 //cause there is not a context for the entire project.
 //so, i let this struct house the lobby, lease, and so on.
 pub struct LobbyCtx<'ctx, 'session> {
@@ -827,6 +785,11 @@ impl<'a> LoginLease<'a> {
             let mut active = lobby.active.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(previous) = active.insert(account.account_lo, peer) {
                 previous.replaced.store(true, Ordering::Release);
+                orpheus_core::log_info!(
+                    "lobby",
+                    "{} signed in again from {peer_ip}; closing the older session",
+                    account.name
+                );
             }
             account.set_status(1);
         }
@@ -1135,6 +1098,15 @@ impl Lobby {
             }
             LoginRequest::Disconnected => return Ok(()),
         };
+        if peer_accounts::takes_host_name(&login.account, &self.local, reached_ip, peer_ip) {
+            orpheus_core::log_warn!(
+                "lobby",
+                "refused a login as the host account {} from {peer_ip}",
+                self.local.name
+            );
+            session.send_disconnect(INCOMPATIBLE_CLIENT)?;
+            return Ok(());
+        }
         let wall_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
