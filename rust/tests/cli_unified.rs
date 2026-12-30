@@ -249,3 +249,65 @@ fn host_takes_the_account_it_plays_as() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("account=Jeff"), "stdout: {stdout}");
 }
+
+#[test]
+fn named_join_dry_run_uses_a_local_stub_and_names_the_lobby() {
+    let temp = tempfile::tempdir().unwrap();
+    let install_dir = temp.path().join("Overwatch");
+    MiniInstall::default().write(&install_dir);
+
+    let out = orpheus_bin()
+        .args(["join", "100.64.0.1", "--name", "Bob", "--game"])
+        .arg(&install_dir)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(!stderr.contains("Warning"), "stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("name: Bob"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("lobby: 100.64.0.1:3724"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("--BNetServer=127.0.0.1:1119"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("ORPHEUS_RELAY_HOST=127.0.0.1"),
+        "stdout: {stdout}"
+    );
+
+    let unnamed = orpheus_bin()
+        .args(["join", "100.64.0.1", "--game"])
+        .arg(&install_dir)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(unnamed.status.success());
+    let stderr = String::from_utf8_lossy(&unnamed.stderr);
+    assert!(stderr.contains("--name"), "stderr: {stderr}");
+}
+
+#[test]
+fn join_refuses_bad_names_and_named_tournament_joins() {
+    for (args, expected) in [
+        (&["join", "--name", "bot"][..], "is reserved"),
+        (
+            &["join", "--name", "9Lives"][..],
+            "must start with a letter",
+        ),
+        (&["join", "--name"][..], "missing option value"),
+        (
+            &["join", "--name", "Bob", "--tournament", "--dry-run"][..],
+            "cannot be combined with --tournament",
+        ),
+    ] {
+        let out = orpheus_bin().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+}

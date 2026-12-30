@@ -19,9 +19,11 @@ mod custom_rooms;
 pub mod handler;
 #[cfg(feature = "inspector")]
 mod host_console;
+pub mod join_identity;
 mod launcher;
 mod login_flow;
 mod peer_accounts;
+pub mod player_name;
 mod queue_handlers;
 mod router;
 mod social;
