@@ -4,6 +4,10 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### Playing with friends
+
+- `--host` and `orpheus join` accept 100.64.0.0/10 addresses, so Tailscale and similar VPNs work. Public addresses are still refused.
+
 ### Custom Game Phase Bindings, Lua Mod Logging, Mei/Lúcio/T4 Fixes & CI Hardening (2026-12-29)
 
 - **Custom Game match phase & receiver bindings (`presentation_phase_bindings.rs`, `stu::schema::fields::MESSAGE_ENTRY_BRANCH_PLUG`):** Restored `0x0CBB` receiver `m_452862E6` phase targets (`[12,51]`, `[1,52]`, `[10,53]`, `[2,54]`, `[3,55]`) and `receiver_common`, `0xf4a`/`0x29a6` mode `common` and phase states, and Control `0x0ec2` unlock/active/round-result/match-result bindings to align with `v0.2.5:payload_presentation.json` and `control_presentation.json` (`22/22` unit + `11/11` T3a `pvp_mode` tests).

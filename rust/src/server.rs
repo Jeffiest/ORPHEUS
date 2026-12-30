@@ -1394,7 +1394,8 @@ fn addr(host: Ipv4Addr, port: u16) -> SocketAddrV4 {
 /// Parse a private or loopback IPv4 address for `--host`.
 ///
 /// # Errors
-/// Rejects malformed addresses and addresses outside RFC 1918 or loopback.
+/// Rejects malformed addresses and addresses outside RFC 1918, the VPN range
+/// 100.64.0.0/10 (Tailscale) or loopback.
 /// The OS checks local assignment when the server binds.
 pub fn bind_host(value: &str) -> io::Result<Ipv4Addr> {
     let host: Ipv4Addr = value.trim().parse().map_err(|_| invalid_bind_host(value))?;
@@ -1432,7 +1433,9 @@ fn check_server_bind_host(host: Ipv4Addr, allow_wildcard: bool) -> io::Result<()
 }
 
 fn check_bind_host(host: Ipv4Addr) -> io::Result<()> {
-    if !host.is_private() && !host.is_loopback() {
+    // Shared address space, which VPNs such as Tailscale hand out.
+    let vpn = matches!(host.octets(), [100, 64..=127, _, _]);
+    if !host.is_private() && !host.is_loopback() && !vpn {
         return Err(invalid_bind_host(&host.to_string()));
     }
     Ok(())
@@ -1441,7 +1444,10 @@ fn check_bind_host(host: Ipv4Addr) -> io::Result<()> {
 fn invalid_bind_host(value: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!("--host must name a concrete private or loopback IPv4 address, got {value:?}"),
+        format!(
+            "--host must name a concrete private or loopback IPv4 address \
+             (100.64.0.0/10 VPN addresses count as private), got {value:?}"
+        ),
     )
 }
 

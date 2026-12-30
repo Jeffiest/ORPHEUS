@@ -126,3 +126,14 @@ fn host_subcommand_accepts_wildcard_bind_and_game_host() {
     assert!(stdout.contains("bind=0.0.0.0"));
     assert!(stdout.contains("game_host=play.example.com"));
 }
+
+#[test]
+fn bind_host_accepts_vpn_addresses_and_still_refuses_public_ones() {
+    for value in ["100.64.0.1", "100.127.255.254"] {
+        assert_eq!(bind_host(value).unwrap().to_string(), value);
+    }
+    for value in ["100.63.255.255", "100.128.0.1", "8.8.8.8"] {
+        let error = bind_host(value).expect_err(value);
+        assert!(error.to_string().contains("private or loopback IPv4"));
+    }
+}
