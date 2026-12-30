@@ -826,6 +826,8 @@ mod bot_lifecycle;
 #[cfg(feature = "lua-mods")]
 mod hero_leveling;
 mod hitscan_combat;
+#[cfg(feature = "lua-mods")]
+mod mod_player_data;
 mod practice_range_combat;
 mod projectile_combat;
 mod repro_and_environment;

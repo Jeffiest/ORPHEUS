@@ -30,8 +30,8 @@ use crate::{
     game_replication::BodyId,
     mod_script::{
         ModAction, ModDamageEvent, ModHealEvent, ModHeroInfo, ModHost, ModKillEvent,
-        ModPlayerSnapshot, ModRaycastHit, ModRoomContext, ModRules, ModScript, ModSkinTarget,
-        ModWorldView,
+        ModPlayerDataStore, ModPlayerSnapshot, ModRaycastHit, ModRoomContext, ModRules, ModScript,
+        ModSkinTarget, ModWorldView,
     },
     mover::VelocityChange,
     room_primitives::INTERACT_BUTTON_BIT,
@@ -212,6 +212,7 @@ pub(super) struct RoomModState {
     pub(super) broadcast_log: Vec<String>,
     pub(super) fault_counts: HashMap<&'static str, u32>,
     pub(super) joined_owners: HashMap<u32, u64>,
+    pub(super) data_store: Option<Arc<dyn ModPlayerDataStore>>,
     custom_projectiles: Vec<CustomProjectile>,
     in_mod_callback: bool,
 }
@@ -222,6 +223,8 @@ impl RoomSimulation {
             .lock()
             .ok()
             .and_then(|guard| guard.instantiate_stack_for_room().ok());
+        self.services_mut().mod_state.data_store =
+            host.lock().ok().and_then(|guard| guard.data_store());
         self.services_mut().mod_host = Some(host);
         self.services_mut().mod_state.map_guid = map_guid;
         self.services_mut().mod_state.mode_guid = mode_guid;
@@ -641,9 +644,10 @@ impl RoomSimulation {
             return;
         };
         self.sync_player_mod_state();
-        let Some(snapshot) = self.snapshot_player_for_mod(id.entity) else {
+        let Some(mut snapshot) = self.snapshot_player_for_mod(id.entity) else {
             return;
         };
+        self.fill_mod_player_data(&mut snapshot);
         let owner = self.player_body(id).map(|s| s.owner).unwrap_or(0);
         let prev_hero = self
             .services_mut()
@@ -678,6 +682,8 @@ impl RoomSimulation {
             }
         }
 
+        // Show this hook anything the join or switch hook just saved.
+        self.fill_mod_player_data(&mut snapshot);
         if !self.hook_silenced("on_player_spawn") {
             let actions = self.with_room_script(gen_id, "on_player_spawn", |script, _| {
                 script.on_player_spawn_with_world(&ctx, &snapshot, &world_view)
@@ -700,9 +706,10 @@ impl RoomSimulation {
         if self.hook_silenced("on_player_leave") {
             return;
         }
-        let Some(snapshot) = self.snapshot_player_for_mod(id.entity) else {
+        let Some(mut snapshot) = self.snapshot_player_for_mod(id.entity) else {
             return;
         };
+        self.fill_mod_player_data(&mut snapshot);
         let now = Duration::from_secs_f64(f64::from(tick) * TICK_PERIOD.as_secs_f64());
         let (ctx, world_view) = self.build_mod_context_and_world(tick, now, Some(id.entity));
         let actions = self.with_room_script(gen_id, "on_player_leave", |script, _| {
@@ -962,7 +969,10 @@ impl RoomSimulation {
         // 1. Fire `on_room_start` on initial attach or live hot-reload.
         if reloaded || self.services().mod_state.started_generation != gen_id {
             self.services_mut().mod_state.started_generation = gen_id;
-            let (ctx, world_view) = self.build_mod_context_and_world(tick, now, None);
+            let (mut ctx, world_view) = self.build_mod_context_and_world(tick, now, None);
+            for player in &mut ctx.players {
+                self.fill_mod_player_data(player);
+            }
             let actions = self.with_room_script(gen_id, "on_room_start", |script, _| {
                 script.on_room_start_with_world(&ctx, &world_view)
             });
@@ -1234,6 +1244,7 @@ impl RoomSimulation {
 }
 
 mod actions;
+mod player_data;
 
 #[cfg(all(test, feature = "lua-mods"))]
 mod tests {

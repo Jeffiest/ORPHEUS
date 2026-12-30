@@ -744,7 +744,12 @@ impl RoomSimulation {
                         .pending_chat_replies
                         .push_back(text);
                 }
-                ModAction::SaveData { .. } => {}
+                ModAction::SaveData {
+                    entity,
+                    mod_id,
+                    key,
+                    value,
+                } => self.apply_mod_save_data(entity, &mod_id, &key, value),
             }
         }
     }

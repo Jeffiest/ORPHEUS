@@ -38,6 +38,7 @@ return {
         version = "1.0.0",
         author = "Author",
         description = "Short summary",
+        data_id = "my_mode",     -- optional, see Saved Player Data
     },
     rules = {
         damage_scale = 1.0,      -- [0.0, 10.0]
@@ -71,7 +72,7 @@ return {
 - **Table**: `table.{insert,remove,sort,concat,unpack,move,pack}`
 - **Math**: full Lua `math.*`, plus `math.clamp(x, lo, hi)`, `math.lerp(a, b, t)`, `math.round(x)`, and room-isolated deterministic `math.random([m [, n]])`
 - **Vectors (`vec3`)**: `vec3.{new,add,sub,scale,dot,cross,len,dist,normalize,lerp}`
-- **Constants (`OW`)**: `OW.ABI_VERSION`, `OW.STATUS.*`, `OW.BOT_AI.*`, `OW.COMMS.*`
+- **Constants (`OW`)**: `OW.ABI_VERSION`, `OW.FEATURES.save_data`, `OW.STATUS.*`, `OW.BOT_AI.*`, `OW.COMMS.*`
 
 ## Context & Read-Only World Queries
 
@@ -124,3 +125,74 @@ Mapped directly to Overwatch 1.74 wire input masks (`pressed` is `true` on press
 | Room & Chat | `set_room_rule` | `key`, `value` |
 | Room & Chat | `reset_interactive_prop` / `apply_prop_impulse` | `prop_id` (, `velocity`) |
 | Room & Chat | `broadcast_chat` / `send_chat` / `announce` | `text` (, `entity`) |
+| Saved Data | `save_data` | `entity`, `key`, `value` (omit to delete; needs `info.data_id`) |
+
+## Saved Player Data
+
+A mod can keep a few values per player account, such as XP, across matches. Where they are stored is up to the server. The bundled server does not provide a store yet, so for now `player.data` is `nil` and saves are dropped with a warning.
+
+Opt in with `info.data_id`, matching `[a-z0-9][a-z0-9_.-]{0,47}`. Data belongs to this id, so renaming the file or `info.name` keeps it. An invalid id, or two mods in one stack with the same id, fails the load; a failed reload keeps the old mods. Scripts that must also run on older servers can test `OW.FEATURES and OW.FEATURES.save_data`.
+
+### Reading
+
+`player.data` is a copy of this mod's saved values. Changing it saves nothing. It is present only on:
+
+- the `player` argument of `on_player_join`, `on_player_spawn`, `on_hero_switch` and `on_player_leave`
+- each of `ctx.players` in `on_room_start`
+
+Everywhere else it is absent, including `ctx.players` in other hooks and everything returned by `world`. It is `nil` for bots, for players without an account and when there is no store, and an empty table for a new player. It shows what was saved before the hook ran.
+
+`on_player_join` does not fire again after `reload`, so read `ctx.players` in `on_room_start` too. A player who has no body at that moment shows up with data at their next `on_player_spawn`.
+
+### Writing
+
+`{ kind = "save_data", entity = e, key = "xp", value = 120 }` saves one value, and leaving out `value` (or passing `nil`) deletes the key. Without `data_id` it is an invalid action.
+
+| Limit | Value |
+|---|---|
+| Value types | boolean, integer, finite number, string up to 256 bytes (no tables) |
+| Key | 1 to 64 bytes |
+| Per mod, per account | 64 keys and 8 KiB of keys and values |
+
+A value of the wrong type or size is an invalid action. A save that would exceed the per-account limits is dropped and logged.
+
+A player's `entity` number changes with every respawn and hero swap. `entity - entity % 256` is the same for all of one player's bodies, so key your own tables by it. `save_data` accepts that number as well as any current or earlier body.
+
+`on_player_leave` fires when a player disconnects, **not when the match ends**. Save values as they change.
+
+### Example
+
+```lua
+local xp = {} -- by player, not by body
+
+local function player_of(entity) return entity - entity % 256 end
+
+local function remember(player)
+    if player.data then
+        xp[player_of(player.entity)] = player.data.xp or 0
+    end
+end
+
+return {
+    abi = 3,
+    info = { name = "Kill XP", version = "1.0.0", data_id = "kill_xp" },
+    on_room_start = function(ctx)
+        for _, player in ipairs(ctx.players) do
+            remember(player)
+        end
+    end,
+    on_player_join = function(ctx, player) remember(player) end,
+    on_player_leave = function(ctx, player) xp[player_of(player.entity)] = nil end,
+    on_kill = function(ctx, event)
+        local id = player_of(event.killer)
+        if not xp[id] then
+            return
+        end
+        xp[id] = xp[id] + 10
+        return {
+            { kind = "save_data", entity = event.killer, key = "xp", value = xp[id] },
+            { kind = "send_chat", entity = event.killer, text = "XP: " .. xp[id] },
+        }
+    end,
+}
+```

@@ -299,3 +299,38 @@ fn the_store_enforces_key_value_and_size_limits() {
     assert_eq!(write("b", "y", int(1)), Err(ModDataError::TooLarge));
     assert_eq!(store.snapshot("ann").expect("data")["b"].len(), 32);
 }
+
+#[test]
+fn the_documented_example_saves_kill_xp() {
+    let doc = include_str!("../../../../docs/LUA_MOD_API.md").replace("\r\n", "\n");
+    let section = doc.split("## Saved Player Data").nth(1).expect("section");
+    let source = section
+        .split("```lua\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("example");
+    let script = ModScript::from_source("kill_xp.lua", source).expect("load");
+
+    let mut data = ModAccountData::new();
+    apply_mod_data_write(&mut data, "kill_xp", "xp", Some(ModDataValue::Integer(30))).expect("xp");
+    let body = ModPlayerSnapshot {
+        entity: 0xa000_0101,
+        ..player(Some(data))
+    };
+    join(&script, &body).expect("join");
+    let kill = ModKillEvent {
+        killer: 0xa000_0102,
+        victim: 0xc000_1000,
+        headshot: false,
+    };
+    let actions = script
+        .on_kill(&ModRoomContext::default(), &kill)
+        .expect("kill");
+    assert!(matches!(
+        actions.first(),
+        Some(ModAction::SaveData {
+            value: Some(ModDataValue::Integer(40)),
+            ..
+        })
+    ));
+}
