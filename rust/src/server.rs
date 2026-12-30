@@ -22,6 +22,8 @@ mod host_console;
 pub mod join_identity;
 mod launcher;
 mod login_flow;
+#[cfg(feature = "lua-mods")]
+mod mod_data;
 mod peer_accounts;
 pub mod player_name;
 mod queue_handlers;
@@ -164,6 +166,8 @@ pub struct Server {
     ai_script: Option<PathBuf>,
     #[cfg(feature = "lua-mods")]
     mod_host: Option<Arc<Mutex<crate::mod_script::ModHost>>>,
+    #[cfg(feature = "lua-mods")]
+    mod_data: Option<Arc<mod_data::DiskModDataStore>>,
     #[cfg(feature = "inspector")]
     debug: Option<DebugHttp>,
 }
@@ -367,6 +371,8 @@ impl Server {
             game.set_workshop_program(Arc::new(program))?;
         }
         #[cfg(feature = "lua-mods")]
+        let mut mod_data = None;
+        #[cfg(feature = "lua-mods")]
         let mod_host = {
             let mut mod_paths = config.mod_scripts.clone();
             if let Some(single) = &config.mod_script {
@@ -377,7 +383,8 @@ impl Server {
             if mod_paths.is_empty() {
                 None
             } else {
-                let host = crate::mod_script::ModHost::from_files(&mod_paths)?;
+                let mut host = crate::mod_script::ModHost::from_files(&mod_paths)?;
+                mod_data = Some(mod_data::DiskModDataStore::attach(&mut host, &config.data)?);
                 let status = host.status(false);
                 orpheus_core::log_info!(
                     "mod",
@@ -513,6 +520,8 @@ impl Server {
             public_game_host,
             #[cfg(feature = "lua-mods")]
             mod_host: mod_host.clone(),
+            #[cfg(feature = "lua-mods")]
+            mod_data: mod_data.clone(),
             router,
         });
         {
@@ -551,6 +560,8 @@ impl Server {
             ai_script: config.ai_script,
             #[cfg(feature = "lua-mods")]
             mod_host,
+            #[cfg(feature = "lua-mods")]
+            mod_data,
             #[cfg(feature = "inspector")]
             debug,
         })
@@ -658,7 +669,17 @@ impl Server {
                 .map_err(|_| io::Error::other("game worker still in use"))?
                 .stop()
         });
-        debug.and(bnet).and(second_bnet).and(lobby).and(game)
+        // After the game service: no room can save any more.
+        #[cfg(feature = "lua-mods")]
+        let saved = self.mod_data.take().map_or(Ok(()), |store| store.stop());
+        #[cfg(not(feature = "lua-mods"))]
+        let saved = Ok(());
+        debug
+            .and(bnet)
+            .and(second_bnet)
+            .and(lobby)
+            .and(game)
+            .and(saved)
     }
 }
 
@@ -714,6 +735,8 @@ struct Lobby {
     public_game_host: String,
     #[cfg(feature = "lua-mods")]
     mod_host: Option<Arc<Mutex<crate::mod_script::ModHost>>>,
+    #[cfg(feature = "lua-mods")]
+    mod_data: Option<Arc<mod_data::DiskModDataStore>>,
     router: HashMap<Opcode, Vec<HandlerFn>>,
 }
 
@@ -1108,6 +1131,11 @@ impl Lobby {
             );
             session.send_disconnect(INCOMPATIBLE_CLIENT)?;
             return Ok(());
+        }
+        // Before any match: rooms only read saved data from memory.
+        #[cfg(feature = "lua-mods")]
+        if let Some(store) = &self.mod_data {
+            store.load(&login.account.name);
         }
         let wall_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
